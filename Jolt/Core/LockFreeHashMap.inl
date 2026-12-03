@@ -245,6 +245,12 @@ inline const typename LockFreeHashMap<Key, Value>::KeyValue *LockFreeHashMap<Key
 }
 
 template <class Key, class Value>
+inline void LockFreeHashMap<Key, Value>::PrefetchBucket(uint64 inKeyHash) const
+{
+	PrefetchL1(&mBuckets[inKeyHash & (mNumBuckets - 1)]);
+}
+
+template <class Key, class Value>
 inline uint32 LockFreeHashMap<Key, Value>::ToHandle(const KeyValue *inKeyValue) const
 {
 	return mAllocator.ToOffset(inKeyValue);

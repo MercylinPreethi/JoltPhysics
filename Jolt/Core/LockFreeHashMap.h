@@ -6,6 +6,7 @@
 
 #include <Jolt/Core/NonCopyable.h>
 #include <Jolt/Core/Atomics.h>
+#include <Jolt/Core/Prefetch.h>
 
 JPH_NAMESPACE_BEGIN
 
@@ -118,6 +119,9 @@ public:
 
 	/// Find an element, returns null if not found
 	inline const KeyValue *	Find(const Key &inKey, uint64 inKeyHash) const;
+
+	/// Prefetch the bucket that Find will access for this hash, call this some time before calling Find to avoid waiting for the cache miss
+	inline void				PrefetchBucket(uint64 inKeyHash) const;
 
 	/// Value of an invalid handle
 	const static uint32		cInvalidHandle = uint32(-1);

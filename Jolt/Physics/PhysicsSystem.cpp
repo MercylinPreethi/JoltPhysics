@@ -963,6 +963,9 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
 						}
 						else
 						{
+							// The pair will be processed some time later, prefetch the body pair cache entry that is needed then
+							mStep->mContext->mPhysicsSystem->mContactManager.PrefetchBodyPairFromCache(inPair);
+
 							// Store the pair in our own queue
 							mStep->mContext->mBodyPairs[mJobIndex * mStep->mMaxBodyPairsPerQueue + queue.mWriteIdx % mStep->mMaxBodyPairsPerQueue] = inPair;
 							++queue.mWriteIdx;

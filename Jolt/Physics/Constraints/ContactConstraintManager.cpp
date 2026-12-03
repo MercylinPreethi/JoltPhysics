@@ -376,6 +376,11 @@ const ContactConstraintManager::BPKeyValue *ContactConstraintManager::ManifoldCa
 	return mCachedBodyPairs.Find(inKey, inKeyHash);
 }
 
+void ContactConstraintManager::ManifoldCache::PrefetchBodyPair(uint64 inKeyHash) const
+{
+	mCachedBodyPairs.PrefetchBucket(inKeyHash);
+}
+
 ContactConstraintManager::BPKeyValue *ContactConstraintManager::ManifoldCache::Create(ContactAllocator &ioContactAllocator, const BodyPair &inKey, uint64 inKeyHash)
 {
 	JPH_ASSERT(!mIsFinalized);
@@ -999,6 +1004,13 @@ void ContactConstraintManager::TemplatedGetContactsFromCache(ContactAllocator &i
 	}
 	while (input_handle != ManifoldMap::cInvalidHandle);
 	outCachedBodyPair.mFirstCachedManifold = output_handle;
+}
+
+void ContactConstraintManager::PrefetchBodyPairFromCache(const BodyPair &inBodyPair) const
+{
+	// Same key as in GetContactsFromCache: body 1 id < body 2 id
+	BodyPair body_pair_key = inBodyPair.mBodyA < inBodyPair.mBodyB? inBodyPair : BodyPair(inBodyPair.mBodyB, inBodyPair.mBodyA);
+	mReadCache->PrefetchBodyPair(body_pair_key.GetHash());
 }
 
 void ContactConstraintManager::GetContactsFromCache(ContactAllocator &ioContactAllocator, Body &inBody1, Body &inBody2, bool &outPairHandled)
