@@ -1488,7 +1488,8 @@ void ContactConstraintManager::SortContacts(uint32 *ioConstraintOffsetBegin, uin
 {
 	JPH_PROFILE_FUNCTION();
 
-	QuickSort(ioConstraintOffsetBegin, inConstraintOffsetEnd, [this](uint32 inLHS, uint32 inRHS) {
+	// Comparator that looks up the constraints
+	auto compare_constraints = [this](uint32 inLHS, uint32 inRHS) {
 		const ContactConstraintBase &lhs = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + inLHS);
 		const ContactConstraintBase &rhs = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + inRHS);
 
@@ -1506,7 +1507,42 @@ void ContactConstraintManager::SortContacts(uint32 *ioConstraintOffsetBegin, uin
 
 		JPH_ASSERT(inLHS == inRHS, "Hash collision, ordering will be inconsistent");
 		return false;
+	};
+
+	// For small arrays it is not worth copying the keys
+	size_t num_constraints = size_t(inConstraintOffsetEnd - ioConstraintOffsetBegin);
+	if (num_constraints <= 64)
+	{
+		QuickSort(ioConstraintOffsetBegin, inConstraintOffsetEnd, compare_constraints);
+		return;
+	}
+
+	// Copy the sort key next to the offset so that the sort doesn't need to dereference the constraint for every comparison
+	struct SortEntry
+	{
+		uint64					mSortKey;
+		uint32					mOffset;
+	};
+	Array<SortEntry> entries;
+	entries.resize(num_constraints);
+	for (size_t i = 0; i < num_constraints; ++i)
+	{
+		uint32 offset = ioConstraintOffsetBegin[i];
+		entries[i].mSortKey = reinterpret_cast<const ContactConstraintBase *>(mConstraints + offset)->mSortKey;
+		entries[i].mOffset = offset;
+	}
+
+	QuickSort(entries.begin(), entries.end(), [&compare_constraints](const SortEntry &inLHS, const SortEntry &inRHS) {
+		// Most of the time the sort key will be different so we sort on that
+		if (inLHS.mSortKey != inRHS.mSortKey)
+			return inLHS.mSortKey < inRHS.mSortKey;
+
+		// Fall back to the full comparison
+		return compare_constraints(inLHS.mOffset, inRHS.mOffset);
 	});
+
+	for (size_t i = 0; i < num_constraints; ++i)
+		ioConstraintOffsetBegin[i] = entries[i].mOffset;
 }
 
 void ContactConstraintManager::FinalizeContactCacheAndCallContactPointRemovedCallbacks(uint inExpectedNumBodyPairs, uint inExpectedNumManifolds)
