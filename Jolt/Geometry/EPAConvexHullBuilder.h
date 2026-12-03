@@ -178,21 +178,30 @@ public:
 		}
 	};
 
+	/// Entry in the triangle queue, caches the sort key so that sorting doesn't need to dereference the triangles
+	struct QueueEntry
+	{
+		float			mClosestLenSq;						///< Copy of mClosestLenSq of mTriangle (this value doesn't change after the triangle has been constructed)
+		Triangle *		mTriangle;
+	};
+
+	using QueueEntries = StaticArray<QueueEntry, cMaxTriangles>;
+
 	/// Specialized triangles list that keeps them sorted on closest distance to origin
-	class TriangleQueue : public Triangles
+	class TriangleQueue : public QueueEntries
 	{
 	public:
 		/// Function to sort triangles on closest distance to origin
-		static bool		sTriangleSorter(const Triangle *inT1, const Triangle *inT2)
+		static bool		sTriangleSorter(const QueueEntry &inE1, const QueueEntry &inE2)
 		{
-			return inT1->mClosestLenSq > inT2->mClosestLenSq;
+			return inE1.mClosestLenSq > inE2.mClosestLenSq;
 		}
 
 		/// Add triangle to the list
 		void			push_back(Triangle *inT)
 		{
 			// Add to base
-			Triangles::push_back(inT);
+			QueueEntries::push_back({ inT->mClosestLenSq, inT });
 
 			// Mark in queue
 			inT->mInQueue = true;
@@ -204,7 +213,7 @@ public:
 		/// Peek the next closest triangle without removing it
 		Triangle *		PeekClosest()
 		{
-			return front();
+			return front().mTriangle;
 		}
 
 		/// Get next closest triangle
@@ -214,7 +223,7 @@ public:
 			BinaryHeapPop(begin(), end(), sTriangleSorter);
 
 			// Remove last triangle
-			Triangle *t = back();
+			Triangle *t = back().mTriangle;
 			pop_back();
 			return t;
 		}
@@ -283,9 +292,10 @@ public:
 		Triangle *best = nullptr;
 		float best_dist_sq = 0.0f;
 
-		for (Triangle *t : mTriangleQueue)
-			if (!t->mRemoved)
+		for (const QueueEntry &entry : mTriangleQueue)
+			if (!entry.mTriangle->mRemoved)
 			{
+				Triangle *t = entry.mTriangle;
 				float dot = t->mNormal.Dot(inPosition - t->mCentroid);
 				if (dot > 0.0f)
 				{
