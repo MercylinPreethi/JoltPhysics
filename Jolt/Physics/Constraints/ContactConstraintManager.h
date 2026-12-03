@@ -465,6 +465,8 @@ private:
 
 		Body *					mBody1;
 		Body *					mBody2;
+		MotionProperties *		mMotionProperties1;							///< Cached body1->GetMotionPropertiesUnchecked() so that the solver loops don't need to go through the body, null for a static body
+		MotionProperties *		mMotionProperties2;							///< Cached body2->GetMotionPropertiesUnchecked(), null for a static body
 		uint64					mSortKey;
 		Float3					mWorldSpaceNormal;
 		Float3					mWorldSpaceTangent1;
@@ -475,7 +477,9 @@ private:
 		float					mInvMass2;
 		float					mInvInertiaScale2;
 		uint32					mCachedManifoldHandle;
-		uint32					mNumContactPoints;
+		uint16					mNumContactPoints;
+		EMotionType				mMotionType1;								///< Cached body1->GetMotionType() so that the solver loops don't need to go through the body
+		EMotionType				mMotionType2;								///< Cached body2->GetMotionType()
 	};
 
 	/// Contact constraint class, used for solving penetrations
@@ -544,6 +548,9 @@ private:
 	/// Internal helper function to solve a single position constraint. Templated to the motion type to reduce the amount of branches and calculations.
 	template <EMotionType Type1, EMotionType Type2>
 	static bool					sSolvePositionConstraint(ContactConstraintBase &ioConstraint, Body &ioBody1, Body &ioBody2, const PhysicsSettings &inSettings, const ManifoldCache &inManifoldCache);
+
+	/// Prefetch the data of the constraints that will be processed after the constraint at inOffset: the first cache line of the constraint 3 ahead, the next cache lines of the constraint 2 ahead and the motion properties of the constraint 1 ahead
+	JPH_INLINE void				PrefetchConstraints(const uint32 *inBegin, const uint32 *inOffset, const uint32 *inEnd) const;
 
 	/// The main physics settings instance
 	const PhysicsSettings &		mPhysicsSettings;

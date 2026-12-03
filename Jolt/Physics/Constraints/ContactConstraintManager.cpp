@@ -816,6 +816,10 @@ JPH_INLINE ContactConstraintManager::ContactConstraint<Type1, Type2> *ContactCon
 	new (constraint) ContactConstraint<Type1, Type2>;
 	constraint->mBody1 = &inBody1;
 	constraint->mBody2 = &inBody2;
+	constraint->mMotionProperties1 = inBody1.GetMotionPropertiesUnchecked();
+	constraint->mMotionProperties2 = inBody2.GetMotionPropertiesUnchecked();
+	constraint->mMotionType1 = Type1;
+	constraint->mMotionType2 = Type2;
 	constraint->mSortKey = inSortKey;
 	inWorldSpaceNormal.StoreFloat3(&constraint->mWorldSpaceNormal);
 	Vec3 tangent1 = inWorldSpaceNormal.GetNormalizedPerpendicular();
@@ -825,7 +829,7 @@ JPH_INLINE ContactConstraintManager::ContactConstraint<Type1, Type2> *ContactCon
 	constraint->mInvInertiaScale1 = inSettings.mInvInertiaScale1;
 	constraint->mInvInertiaScale2 = inSettings.mInvInertiaScale2;
 	constraint->mCachedManifoldHandle = inCachedManifoldHandle;
-	constraint->mNumContactPoints = inNumContactPoints;
+	constraint->mNumContactPoints = uint16(inNumContactPoints);
 
 #ifdef JPH_TRACK_SIMULATION_STATS
 	// Track new contact constraints
@@ -1633,6 +1637,42 @@ void ContactConstraintManager::sWarmStartConstraint(ContactConstraintBase &ioCon
 		sSetVelocities<Type1, Type2>(ioMotionProperties1, ioMotionProperties2, linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2);
 }
 
+JPH_INLINE void ContactConstraintManager::PrefetchConstraints(const uint32 *inBegin, const uint32 *inOffset, const uint32 *inEnd) const
+{
+	// Number of constraints that follow the current one
+	ptrdiff_t num_left = inEnd - inOffset - 1;
+
+	// When we start, the constraints following the first one have not been prefetched yet
+	if (inOffset == inBegin)
+	{
+		if (num_left >= 1)
+			PrefetchL1(mConstraints + inOffset[1]);
+		if (num_left >= 2)
+			PrefetchL1(mConstraints + inOffset[2]);
+	}
+
+	// First cache line of the constraint 3 ahead
+	if (num_left >= 3)
+		PrefetchL1(mConstraints + inOffset[3]);
+
+	// The rest of the cache lines of the constraint 2 ahead, its first cache line was prefetched in the previous iteration
+	if (num_left >= 2)
+	{
+		const uint8 *constraint = mConstraints + inOffset[2];
+		PrefetchL1(constraint + 64);
+		PrefetchL1(constraint + 128);
+		PrefetchL1(constraint + 192);
+	}
+
+	// Motion properties of the constraint 1 ahead, its first cache line was prefetched 2 iterations ago (skipped in the first iteration to avoid waiting for it)
+	if (num_left >= 1 && inOffset != inBegin)
+	{
+		const ContactConstraintBase *constraint = reinterpret_cast<const ContactConstraintBase *>(mConstraints + inOffset[1]);
+		PrefetchL1(constraint->mMotionProperties1);
+		PrefetchL1(constraint->mMotionProperties2);
+	}
+}
+
 template <class MotionPropertiesCallback>
 void ContactConstraintManager::WarmStartVelocityConstraints(const uint32 *inConstraintOffsetBegin, const uint32 *inConstraintOffsetEnd, float inWarmStartImpulseRatio, MotionPropertiesCallback &ioCallback)
 {
@@ -1661,29 +1701,20 @@ void ContactConstraintManager::WarmStartVelocityConstraints(const uint32 *inCons
 	if (inConstraintOffsetBegin >= inConstraintOffsetEnd)
 		return;
 
-	ContactConstraintBase *next_constraint = reinterpret_cast<ContactConstraintBase *>(mConstraints + *inConstraintOffsetBegin);
-	for (const uint32 *next_constraint_offset = inConstraintOffsetBegin + 1; next_constraint != nullptr; ++next_constraint_offset)
+	for (const uint32 *constraint_offset = inConstraintOffsetBegin; constraint_offset < inConstraintOffsetEnd; ++constraint_offset)
 	{
-		ContactConstraintBase &constraint = *next_constraint;
-		if (next_constraint_offset < inConstraintOffsetEnd)
-		{
-			next_constraint = reinterpret_cast<ContactConstraintBase *>(mConstraints + *next_constraint_offset);
-			PrefetchL1(next_constraint);
-		}
-		else
-			next_constraint = nullptr;
+		PrefetchConstraints(inConstraintOffsetBegin, constraint_offset, inConstraintOffsetEnd);
 
 		// Dispatch to the correct templated form
-		Body &body1 = *constraint.mBody1;
-		Body &body2 = *constraint.mBody2;
-		MotionProperties *motion_properties1 = body1.GetMotionPropertiesUnchecked();
-		MotionProperties *motion_properties2 = body2.GetMotionPropertiesUnchecked();
-		table[(int)body1.GetMotionType()][(int)body2.GetMotionType()](constraint, motion_properties1, motion_properties2, inWarmStartImpulseRatio);
+		ContactConstraintBase &constraint = *reinterpret_cast<ContactConstraintBase *>(mConstraints + *constraint_offset);
+		MotionProperties *motion_properties1 = constraint.mMotionProperties1;
+		MotionProperties *motion_properties2 = constraint.mMotionProperties2;
+		table[(int)constraint.mMotionType1][(int)constraint.mMotionType2](constraint, motion_properties1, motion_properties2, inWarmStartImpulseRatio);
 
 		// Call callbacks
-		if (body1.IsDynamic())
+		if (constraint.mMotionType1 == EMotionType::Dynamic)
 			ioCallback(motion_properties1);
-		if (body2.IsDynamic())
+		if (constraint.mMotionType2 == EMotionType::Dynamic)
 			ioCallback(motion_properties2);
 	}
 }
@@ -1807,22 +1838,13 @@ bool ContactConstraintManager::SolveVelocityConstraints(const uint32 *inConstrai
 
 	bool any_impulse_applied = false;
 
-	ContactConstraintBase *next_constraint = reinterpret_cast<ContactConstraintBase *>(mConstraints + *inConstraintOffsetBegin);
-	for (const uint32 *next_constraint_offset = inConstraintOffsetBegin + 1; next_constraint != nullptr; ++next_constraint_offset)
+	for (const uint32 *constraint_offset = inConstraintOffsetBegin; constraint_offset < inConstraintOffsetEnd; ++constraint_offset)
 	{
-		ContactConstraintBase &constraint = *next_constraint;
-		if (next_constraint_offset < inConstraintOffsetEnd)
-		{
-			next_constraint = reinterpret_cast<ContactConstraintBase *>(mConstraints + *next_constraint_offset);
-			PrefetchL1(next_constraint);
-		}
-		else
-			next_constraint = nullptr;
+		PrefetchConstraints(inConstraintOffsetBegin, constraint_offset, inConstraintOffsetEnd);
 
 		// Dispatch to the correct templated form
-		Body &body1 = *constraint.mBody1;
-		Body &body2 = *constraint.mBody2;
-		any_impulse_applied |= table[(int)body1.GetMotionType()][(int)body2.GetMotionType()](constraint, body1.GetMotionPropertiesUnchecked(), body2.GetMotionPropertiesUnchecked());
+		ContactConstraintBase &constraint = *reinterpret_cast<ContactConstraintBase *>(mConstraints + *constraint_offset);
+		any_impulse_applied |= table[(int)constraint.mMotionType1][(int)constraint.mMotionType2](constraint, constraint.mMotionProperties1, constraint.mMotionProperties2);
 	}
 
 	return any_impulse_applied;
@@ -1885,7 +1907,7 @@ void ContactConstraintManager::StoreAppliedImpulses(const uint32 *inConstraintOf
 			next_constraint = nullptr;
 
 		// Dispatch to the correct templated form
-		table[(int)constraint.mBody1->GetMotionType()][(int)constraint.mBody2->GetMotionType()](constraint, *mWriteCache);
+		table[(int)constraint.mMotionType1][(int)constraint.mMotionType2](constraint, *mWriteCache);
 	}
 }
 
