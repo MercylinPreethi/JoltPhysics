@@ -270,8 +270,8 @@ public:
 			Trace("EncapsulateOrigin: verts = (%d, %d, %d), closest_dist_sq = %g, centroid = (%g, %g, %g), normal = (%g, %g, %g)",
 				t->mEdge[0].mStartIdx, t->mEdge[1].mStartIdx, t->mEdge[2].mStartIdx,
 				t->mClosestLenSq,
-				t->mCentroid.GetX(), t->mCentroid.GetY(), t->mCentroid.GetZ(),
-				t->mNormal.GetX(), t->mNormal.GetY(), t->mNormal.GetZ());
+				t->mCentroid.x, t->mCentroid.y, t->mCentroid.z,
+				t->mNormal.x, t->mNormal.y, t->mNormal.z);
 #endif
 
 			// Remove the triangle from the queue before we start adding new ones (which may result in a new closest triangle at the front of the queue)
@@ -279,7 +279,7 @@ public:
 
 			// Add a support point to get the origin inside the hull
 			int new_index;
-			Vec3 w = support_points.Add(inAIncludingConvexRadius, inBIncludingConvexRadius, t->mNormal, new_index);
+			Vec3 w = support_points.Add(inAIncludingConvexRadius, inBIncludingConvexRadius, t->GetNormal(), new_index);
 
 #ifdef JPH_EPA_CONVEX_BUILDER_DRAW
 			// Draw the point that we're adding
@@ -335,8 +335,8 @@ public:
 			Trace("FindClosest: verts = (%d, %d, %d), closest_len_sq = %g, centroid = (%g, %g, %g), normal = (%g, %g, %g)",
 				t->mEdge[0].mStartIdx, t->mEdge[1].mStartIdx, t->mEdge[2].mStartIdx,
 				t->mClosestLenSq,
-				t->mCentroid.GetX(), t->mCentroid.GetY(), t->mCentroid.GetZ(),
-				t->mNormal.GetX(), t->mNormal.GetY(), t->mNormal.GetZ());
+				t->mCentroid.x, t->mCentroid.y, t->mCentroid.z,
+				t->mNormal.x, t->mNormal.y, t->mNormal.z);
 #endif
 			// Check if next triangle is further away than closest point, we've found the closest point
 			if (t->mClosestLenSq >= closest_dist_sq)
@@ -351,10 +351,11 @@ public:
 			// Note that the article uses the closest point between the origin and plane, but this always has the exact same direction as the normal (if the origin is behind the plane)
 			// and this way we do less calculations and lose less precision
 			int new_index;
-			Vec3 w = support_points.Add(inAIncludingConvexRadius, inBIncludingConvexRadius, t->mNormal, new_index);
+			Vec3 w = support_points.Add(inAIncludingConvexRadius, inBIncludingConvexRadius, t->GetNormal(), new_index);
 
 			// Project w onto the triangle normal
-			float dot = t->mNormal.Dot(w);
+			Vec3 t_normal = t->GetNormal();
+			float dot = t_normal.Dot(w);
 
 			// Check if we just found a separating axis. This can happen if the shape shrunk by convex radius and then expanded by
 			// convex radius is bigger then the original shape due to inaccuracies in the shrinking process.
@@ -362,7 +363,7 @@ public:
 				return false;
 
 			// Get the distance squared (along normal) to the support point
-			float dist_sq = Square(dot) / t->mNormal.LengthSq();
+			float dist_sq = Square(dot) / t_normal.LengthSq();
 
 #ifdef JPH_EPA_PENETRATION_DEPTH_DEBUG
 			Trace("FindClosest: w = (%g, %g, %g), dot = %g, dist_sq = %g",
@@ -423,8 +424,8 @@ public:
 				// When the hull has defects it is possible that the origin has been classified on the wrong side of the triangle
 				// so we do an additional check to see if the penetration in the -triangle normal direction is smaller than
 				// the penetration in the triangle normal direction. If so we must flip the sign of the penetration depth.
-				Vec3 w2 = inAIncludingConvexRadius.GetSupport(-t->mNormal) - inBIncludingConvexRadius.GetSupport(t->mNormal);
-				float dot2 = -t->mNormal.Dot(w2);
+				Vec3 w2 = inAIncludingConvexRadius.GetSupport(-t_normal) - inBIncludingConvexRadius.GetSupport(t_normal);
+				float dot2 = -t_normal.Dot(w2);
 				if (dot2 < dot)
 					flip_v_sign = true;
 				break;
@@ -439,13 +440,14 @@ public:
 #ifdef JPH_EPA_CONVEX_BUILDER_DRAW
 		hull.DrawLabel("Closest found");
 		hull.DrawWireTriangle(*last, Color::sWhite);
-		hull.DrawArrow(last->mCentroid, last->mCentroid + last->mNormal.NormalizedOr(Vec3::sZero()), Color::sWhite, 0.1f);
+		hull.DrawArrow(last->GetCentroid(), last->GetCentroid() + last->GetNormal().NormalizedOr(Vec3::sZero()), Color::sWhite, 0.1f);
 		hull.DrawState();
 #endif
 
 		// Calculate penetration by getting the vector from the origin to the closest point on the triangle:
 		// distance = (centroid - origin) . normal / |normal|, closest = origin + distance * normal / |normal|
-		outV = (last->mCentroid.Dot(last->mNormal) / last->mNormal.LengthSq()) * last->mNormal;
+		Vec3 last_normal = last->GetNormal();
+		outV = (last->GetCentroid().Dot(last_normal) / last_normal.LengthSq()) * last_normal;
 
 		// If penetration is near zero, treat this as a non collision since we cannot find a good normal
 		if (outV.IsNearZero())

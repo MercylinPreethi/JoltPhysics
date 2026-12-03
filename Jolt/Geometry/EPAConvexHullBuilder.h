@@ -44,39 +44,50 @@ public:
 	// Forward declare
 	class Triangle;
 
+	static constexpr uint16 cNoNeighbour = 0xffff;			///< Value for Edge::mNeighbourTriangle that indicates that there is no neighbouring triangle
+
+	static_assert(cMaxTriangles < cNoNeighbour);			// Triangle indices must fit in 16 bits
+	static_assert(cMaxPoints <= 256);						// Vertex indices must fit in 8 bits
+
 	/// Class that holds the information of an edge
 	class Edge
 	{
 	public:
 		/// Information about neighbouring triangle
-		Triangle *		mNeighbourTriangle;					///< Triangle that neighbours this triangle
-		int				mNeighbourEdge;						///< Index in mEdge that specifies edge that this Edge is connected to
+		uint16			mNeighbourTriangle;					///< Index of the triangle in the TriangleFactory that neighbours this triangle or cNoNeighbour
+		uint8			mNeighbourEdge;						///< Index in mEdge that specifies edge that this Edge is connected to
 
-		int				mStartIdx;							///< Vertex index in mPositions that indicates the start vertex of this edge
+		uint8			mStartIdx;							///< Vertex index in mPositions that indicates the start vertex of this edge
 	};
 
 	using Edges = StaticArray<Edge, cMaxEdgeLength>;
 	using NewTriangles = StaticArray<Triangle *, cMaxEdgeLength>;
 
 	/// Class that holds the information of one triangle
-	class Triangle : public NonCopyable
+	class alignas(JPH_CACHE_LINE_SIZE) Triangle : public NonCopyable
 	{
 	public:
 		/// Constructor
 		inline			Triangle(int inIdx0, int inIdx1, int inIdx2, const Vec3 *inPositions);
 
+		/// Normal of this triangle, length is 2 times area of triangle
+		Vec3			GetNormal() const					{ return Vec3(mNormal); }
+
+		/// Center of the triangle
+		Vec3			GetCentroid() const					{ return Vec3(mCentroid); }
+
 		/// Check if triangle is facing inPosition
 		inline bool		IsFacing(Vec3Arg inPosition) const
 		{
 			JPH_ASSERT(!mRemoved);
-			return mNormal.Dot(inPosition - mCentroid) > 0.0f;
+			return GetNormal().Dot(inPosition - GetCentroid()) > 0.0f;
 		}
 
 		/// Check if triangle is facing the origin
 		inline bool		IsFacingOrigin() const
 		{
 			JPH_ASSERT(!mRemoved);
-			return mNormal.Dot(mCentroid) < 0.0f;
+			return GetNormal().Dot(GetCentroid()) < 0.0f;
 		}
 
 		/// Get the next edge of edge inIndex
@@ -86,8 +97,8 @@ public:
 		}
 
 		Edge			mEdge[3];							///< 3 edges of this triangle
-		Vec3			mNormal;							///< Normal of this triangle, length is 2 times area of triangle
-		Vec3			mCentroid;							///< Center of the triangle
+		Float3			mNormal;							///< Normal of this triangle, length is 2 times area of triangle (use GetNormal to get it as a Vec3)
+		Float3			mCentroid;							///< Center of the triangle (use GetCentroid to get it as a Vec3)
 		float			mClosestLenSq = FLT_MAX;			///< Closest distance^2 from origin to triangle
 		float			mLambda[2];							///< Barycentric coordinates of closest point to origin on triangle
 		bool			mLambdaRelativeTo0;					///< How to calculate the closest point, true: y0 + l0 * (y1 - y0) + l1 * (y2 - y0), false: y1 + l0 * (y0 - y1) + l1 * (y2 - y1)
@@ -98,6 +109,8 @@ public:
 		int				mIteration;							///< Iteration that this triangle was created
 #endif
 	};
+
+	static_assert(sizeof(Triangle) == JPH_CACHE_LINE_SIZE, "A triangle should fit in exactly 1 cache line");
 
 	/// Factory that creates triangles in a fixed size buffer
 	class TriangleFactory : public NonCopyable
@@ -116,6 +129,25 @@ public:
 		int				mHighWatermark = 0;					///< High water mark for used triangles (if mNextFree == nullptr we can take one from here)
 
 	public:
+		/// Get the triangle at a certain index (as stored in Edge::mNeighbourTriangle)
+		Triangle *		GetTriangle(uint inIndex)
+		{
+			JPH_ASSERT(inIndex < cMaxTriangles);
+			return reinterpret_cast<Triangle *>(&mTriangles[inIndex].mTriangle);
+		}
+
+		const Triangle *GetTriangle(uint inIndex) const
+		{
+			JPH_ASSERT(inIndex < cMaxTriangles);
+			return reinterpret_cast<const Triangle *>(&mTriangles[inIndex].mTriangle);
+		}
+
+		/// Get the index of a triangle that was created by this factory
+		uint16			GetIndex(const Triangle *inT) const
+		{
+			return uint16(reinterpret_cast<const Block *>(inT) - mTriangles);
+		}
+
 		/// Return all triangles to the free pool
 		void			Clear()
 		{
@@ -241,9 +273,9 @@ public:
 		Triangle *t2 = CreateTriangle(inIdx1, inIdx3, inIdx2);
 
 		// Link triangles edges
-		sLinkTriangle(t1, 0, t2, 2);
-		sLinkTriangle(t1, 1, t2, 1);
-		sLinkTriangle(t1, 2, t2, 0);
+		LinkTriangle(t1, 0, t2, 2);
+		LinkTriangle(t1, 1, t2, 1);
+		LinkTriangle(t1, 2, t2, 0);
 
 		// Always add both triangles to the priority queue
 		mTriangleQueue.push_back(t1);
@@ -286,10 +318,11 @@ public:
 		for (Triangle *t : mTriangleQueue)
 			if (!t->mRemoved)
 			{
-				float dot = t->mNormal.Dot(inPosition - t->mCentroid);
+				Vec3 normal = t->GetNormal();
+				float dot = normal.Dot(inPosition - t->GetCentroid());
 				if (dot > 0.0f)
 				{
-					float dist_sq = dot * dot / t->mNormal.LengthSq();
+					float dist_sq = dot * dot / normal.LengthSq();
 					if (dist_sq > best_dist_sq)
 					{
 						best = t;
@@ -342,8 +375,8 @@ public:
 		// Link edges
 		for (int i = 0; i < num_edges; ++i)
 		{
-			sLinkTriangle(outTriangles[i], 0, edges[i].mNeighbourTriangle, edges[i].mNeighbourEdge);
-			sLinkTriangle(outTriangles[i], 1, outTriangles[(i + 1) % num_edges], 2);
+			LinkTriangle(outTriangles[i], 0, mFactory.GetTriangle(edges[i].mNeighbourTriangle), edges[i].mNeighbourEdge);
+			LinkTriangle(outTriangles[i], 1, outTriangles[(i + 1) % num_edges], 2);
 		}
 
 #ifdef JPH_EPA_CONVEX_BUILDER_VALIDATE
@@ -369,7 +402,7 @@ public:
 		// Make sure that this triangle is not connected
 		JPH_ASSERT(inT->mRemoved);
 		for (const Edge &e : inT->mEdge)
-			JPH_ASSERT(e.mNeighbourTriangle == nullptr);
+			JPH_ASSERT(e.mNeighbourTriangle == cNoNeighbour);
 #endif
 
 #if defined(JPH_EPA_CONVEX_BUILDER_VALIDATE) || defined(JPH_EPA_CONVEX_BUILDER_DRAW)
@@ -405,7 +438,7 @@ private:
 	}
 
 	/// Link triangle edge to other triangle edge
-	static void			sLinkTriangle(Triangle *inT1, int inEdge1, Triangle *inT2, int inEdge2)
+	void				LinkTriangle(Triangle *inT1, int inEdge1, Triangle *inT2, int inEdge2)
 	{
 		JPH_ASSERT(inEdge1 >= 0 && inEdge1 < 3);
 		JPH_ASSERT(inEdge2 >= 0 && inEdge2 < 3);
@@ -413,18 +446,18 @@ private:
 		Edge &e2 = inT2->mEdge[inEdge2];
 
 		// Check not connected yet
-		JPH_ASSERT(e1.mNeighbourTriangle == nullptr);
-		JPH_ASSERT(e2.mNeighbourTriangle == nullptr);
+		JPH_ASSERT(e1.mNeighbourTriangle == cNoNeighbour);
+		JPH_ASSERT(e2.mNeighbourTriangle == cNoNeighbour);
 
 		// Check vertices match
 		JPH_ASSERT(e1.mStartIdx == inT2->GetNextEdge(inEdge2).mStartIdx);
 		JPH_ASSERT(e2.mStartIdx == inT1->GetNextEdge(inEdge1).mStartIdx);
 
 		// Link up
-		e1.mNeighbourTriangle = inT2;
-		e1.mNeighbourEdge = inEdge2;
-		e2.mNeighbourTriangle = inT1;
-		e2.mNeighbourEdge = inEdge1;
+		e1.mNeighbourTriangle = mFactory.GetIndex(inT2);
+		e1.mNeighbourEdge = uint8(inEdge2);
+		e2.mNeighbourTriangle = mFactory.GetIndex(inT1);
+		e2.mNeighbourEdge = uint8(inEdge1);
 	}
 
 	/// Unlink this triangle
@@ -434,17 +467,17 @@ private:
 		for (int i = 0; i < 3; ++i)
 		{
 			Edge &edge = inT->mEdge[i];
-			if (edge.mNeighbourTriangle != nullptr)
+			if (edge.mNeighbourTriangle != cNoNeighbour)
 			{
-				Edge &neighbour_edge = edge.mNeighbourTriangle->mEdge[edge.mNeighbourEdge];
+				Edge &neighbour_edge = mFactory.GetTriangle(edge.mNeighbourTriangle)->mEdge[edge.mNeighbourEdge];
 
 				// Validate that neighbour points to us
-				JPH_ASSERT(neighbour_edge.mNeighbourTriangle == inT);
+				JPH_ASSERT(neighbour_edge.mNeighbourTriangle == mFactory.GetIndex(inT));
 				JPH_ASSERT(neighbour_edge.mNeighbourEdge == i);
 
 				// Unlink
-				neighbour_edge.mNeighbourTriangle = nullptr;
-				edge.mNeighbourTriangle = nullptr;
+				neighbour_edge.mNeighbourTriangle = cNoNeighbour;
+				edge.mNeighbourTriangle = cNoNeighbour;
 			}
 		}
 
@@ -502,7 +535,7 @@ private:
 			{
 				// Visit neighbour
 				Edge &e = cur_entry.mTriangle->mEdge[(cur_entry.mEdge + cur_entry.mIter) % 3];
-				Triangle *n = e.mNeighbourTriangle;
+				Triangle *n = e.mNeighbourTriangle != cNoNeighbour? mFactory.GetTriangle(e.mNeighbourTriangle) : nullptr;
 				if (n != nullptr && !n->mRemoved)
 				{
 					// Check if vertex is on the front side of this triangle
@@ -570,7 +603,7 @@ private:
 		{
 			// Validate that removed triangles are not connected to anything
 			for (const Edge &my_edge : inT->mEdge)
-				JPH_ASSERT(my_edge.mNeighbourTriangle == nullptr);
+				JPH_ASSERT(my_edge.mNeighbourTriangle == cNoNeighbour);
 		}
 		else
 		{
@@ -579,14 +612,14 @@ private:
 				const Edge &my_edge = inT->mEdge[i];
 
 				// Assert that we have a neighbour
-				const Triangle *nb = my_edge.mNeighbourTriangle;
+				const Triangle *nb = my_edge.mNeighbourTriangle != cNoNeighbour? mFactory.GetTriangle(my_edge.mNeighbourTriangle) : nullptr;
 				JPH_ASSERT(nb != nullptr);
 
 				if (nb != nullptr)
 				{
 					// Assert that our neighbours edge points to us
 					const Edge &nb_edge = nb->mEdge[my_edge.mNeighbourEdge];
-					JPH_ASSERT(nb_edge.mNeighbourTriangle == inT);
+					JPH_ASSERT(nb_edge.mNeighbourTriangle == mFactory.GetIndex(inT));
 					JPH_ASSERT(nb_edge.mNeighbourEdge == i);
 
 					// Assert that the next edge of the neighbour points to the same vertex as this edge's vertex
@@ -631,10 +664,11 @@ public:
 				DebugRenderer::sInstance->DrawWireTriangle(p1, p2, p3, Color::sGrey);
 
 				// Draw normal
-				RVec3 centroid = cDrawScale * (mOffset + t->mCentroid);
-				float len = t->mNormal.Length();
+				RVec3 centroid = cDrawScale * (mOffset + t->GetCentroid());
+				Vec3 normal = t->GetNormal();
+				float len = normal.Length();
 				if (len > 0.0f)
-					DebugRenderer::sInstance->DrawArrow(centroid, centroid + t->mNormal / len, Color::sDarkGreen, 0.01f);
+					DebugRenderer::sInstance->DrawArrow(centroid, centroid + normal / len, Color::sDarkGreen, 0.01f);
 			}
 
 		// Determine max position
@@ -713,14 +747,15 @@ EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, con
 {
 	// Fill in indexes
 	JPH_ASSERT(inIdx0 != inIdx1 && inIdx0 != inIdx2 && inIdx1 != inIdx2);
-	mEdge[0].mStartIdx = inIdx0;
-	mEdge[1].mStartIdx = inIdx1;
-	mEdge[2].mStartIdx = inIdx2;
+	JPH_ASSERT(inIdx0 >= 0 && inIdx0 < 256 && inIdx1 >= 0 && inIdx1 < 256 && inIdx2 >= 0 && inIdx2 < 256);
+	mEdge[0].mStartIdx = uint8(inIdx0);
+	mEdge[1].mStartIdx = uint8(inIdx1);
+	mEdge[2].mStartIdx = uint8(inIdx2);
 
 	// Clear links
-	mEdge[0].mNeighbourTriangle = nullptr;
-	mEdge[1].mNeighbourTriangle = nullptr;
-	mEdge[2].mNeighbourTriangle = nullptr;
+	mEdge[0].mNeighbourTriangle = cNoNeighbour;
+	mEdge[1].mNeighbourTriangle = cNoNeighbour;
+	mEdge[2].mNeighbourTriangle = cNoNeighbour;
 
 	// Get vertex positions
 	Vec3 y0 = inPositions[inIdx0];
@@ -728,7 +763,8 @@ EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, con
 	Vec3 y2 = inPositions[inIdx2];
 
 	// Calculate centroid
-	mCentroid = (y0 + y1 + y2) / 3.0f;
+	Vec3 centroid = (y0 + y1 + y2) / 3.0f;
+	centroid.StoreFloat3(&mCentroid);
 
 	// Calculate edges
 	Vec3 y10 = y1 - y0;
@@ -745,16 +781,17 @@ EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, con
 	if (y20_dot_y20 < y21_dot_y21)
 	{
 		// We select the edges y10 and y20
-		mNormal = y10.CrossPrecise(y20);
+		Vec3 normal = y10.CrossPrecise(y20);
+		normal.StoreFloat3(&mNormal);
 
 		// Check if triangle is degenerate
-		float normal_len_sq = mNormal.LengthSq();
+		float normal_len_sq = normal.LengthSq();
 		if (normal_len_sq > cMinTriangleArea)
 		{
 			// Determine distance between triangle and origin: distance = (centroid - origin) . normal / |normal|
 			// Note that this way of calculating the closest point is much more accurate than first calculating barycentric coordinates and then calculating the closest
 			// point based on those coordinates. Note that we preserve the sign of the distance to check on which side the origin is.
-			float c_dot_n = mCentroid.Dot(mNormal);
+			float c_dot_n = centroid.Dot(normal);
 			mClosestLenSq = abs(c_dot_n) * c_dot_n / normal_len_sq;
 
 			// Calculate closest point to origin using barycentric coordinates:
@@ -795,14 +832,15 @@ EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, con
 	else
 	{
 		// We select the edges y10 and y21
-		mNormal = y10.CrossPrecise(y21);
+		Vec3 normal = y10.CrossPrecise(y21);
+		normal.StoreFloat3(&mNormal);
 
 		// Check if triangle is degenerate
-		float normal_len_sq = mNormal.LengthSq();
+		float normal_len_sq = normal.LengthSq();
 		if (normal_len_sq > cMinTriangleArea)
 		{
 			// Again calculate distance between triangle and origin
-			float c_dot_n = mCentroid.Dot(mNormal);
+			float c_dot_n = centroid.Dot(normal);
 			mClosestLenSq = abs(c_dot_n) * c_dot_n / normal_len_sq;
 
 			// Calculate closest point to origin using barycentric coordinates but this time using y1 as the reference vertex
