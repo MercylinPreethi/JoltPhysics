@@ -1,0 +1,123 @@
+From 2aa5480e0d0b32fa8cdade8d42be3e5c9ce15ff5 Mon Sep 17 00:00:00 2001
+From: fiona-gladwin <fionagladwin@multicorewareinc.com>
+Date: Thu, 3 Dec 2026 21:30:34 +0530
+Subject: [PATCH] ContactConstraintManager: Prefetch the body pair cache bucket
+ when a body pair is queued
+
+---
+ Jolt/Core/LockFreeHashMap.h                          |  4 ++++
+ Jolt/Core/LockFreeHashMap.inl                        |  6 ++++++
+ .../Physics/Constraints/ContactConstraintManager.cpp | 12 ++++++++++++
+ Jolt/Physics/Constraints/ContactConstraintManager.h  |  5 +++++
+ Jolt/Physics/PhysicsSystem.cpp                       |  3 +++
+ 5 files changed, 30 insertions(+)
+
+diff --git a/Jolt/Core/LockFreeHashMap.h b/Jolt/Core/LockFreeHashMap.h
+index 575280a..3ff419d 100644
+--- a/Jolt/Core/LockFreeHashMap.h
++++ b/Jolt/Core/LockFreeHashMap.h
+@@ -6,6 +6,7 @@
+ 
+ #include <Jolt/Core/NonCopyable.h>
+ #include <Jolt/Core/Atomics.h>
++#include <Jolt/Core/Prefetch.h>
+ 
+ JPH_NAMESPACE_BEGIN
+ 
+@@ -119,6 +120,9 @@ public:
+ 	/// Find an element, returns null if not found
+ 	inline const KeyValue *	Find(const Key &inKey, uint64 inKeyHash) const;
+ 
++	/// Prefetch the bucket that Find will access for this hash, call this some time before calling Find to avoid waiting for the cache miss
++	inline void				PrefetchBucket(uint64 inKeyHash) const;
++
+ 	/// Value of an invalid handle
+ 	const static uint32		cInvalidHandle = uint32(-1);
+ 
+diff --git a/Jolt/Core/LockFreeHashMap.inl b/Jolt/Core/LockFreeHashMap.inl
+index dd6d00e..e11b88a 100644
+--- a/Jolt/Core/LockFreeHashMap.inl
++++ b/Jolt/Core/LockFreeHashMap.inl
+@@ -244,6 +244,12 @@ inline const typename LockFreeHashMap<Key, Value>::KeyValue *LockFreeHashMap<Key
+ 	return nullptr;
+ }
+ 
++template <class Key, class Value>
++inline void LockFreeHashMap<Key, Value>::PrefetchBucket(uint64 inKeyHash) const
++{
++	PrefetchL1(&mBuckets[inKeyHash & (mNumBuckets - 1)]);
++}
++
+ template <class Key, class Value>
+ inline uint32 LockFreeHashMap<Key, Value>::ToHandle(const KeyValue *inKeyValue) const
+ {
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.cpp b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+index 7bc0140..76c181d 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -376,6 +376,11 @@ const ContactConstraintManager::BPKeyValue *ContactConstraintManager::ManifoldCa
+ 	return mCachedBodyPairs.Find(inKey, inKeyHash);
+ }
+ 
++void ContactConstraintManager::ManifoldCache::PrefetchBodyPair(uint64 inKeyHash) const
++{
++	mCachedBodyPairs.PrefetchBucket(inKeyHash);
++}
++
+ ContactConstraintManager::BPKeyValue *ContactConstraintManager::ManifoldCache::Create(ContactAllocator &ioContactAllocator, const BodyPair &inKey, uint64 inKeyHash)
+ {
+ 	JPH_ASSERT(!mIsFinalized);
+@@ -1001,6 +1006,13 @@ void ContactConstraintManager::TemplatedGetContactsFromCache(ContactAllocator &i
+ 	outCachedBodyPair.mFirstCachedManifold = output_handle;
+ }
+ 
++void ContactConstraintManager::PrefetchBodyPairFromCache(const BodyPair &inBodyPair) const
++{
++	// Same key as in GetContactsFromCache: body 1 id < body 2 id
++	BodyPair body_pair_key = inBodyPair.mBodyA < inBodyPair.mBodyB? inBodyPair : BodyPair(inBodyPair.mBodyB, inBodyPair.mBodyA);
++	mReadCache->PrefetchBodyPair(body_pair_key.GetHash());
++}
++
+ void ContactConstraintManager::GetContactsFromCache(ContactAllocator &ioContactAllocator, Body &inBody1, Body &inBody2, bool &outPairHandled)
+ {
+ 	// Start with not handled
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.h b/Jolt/Physics/Constraints/ContactConstraintManager.h
+index ed6f06d..c308f8e 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.h
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.h
+@@ -94,6 +94,10 @@ public:
+ 	/// Get a new allocator context for storing contacts. Note that you should call this once and then add multiple contacts using the context.
+ 	ContactAllocator			GetContactAllocator()												{ return mCache[mCacheWriteIdx].GetContactAllocator(); }
+ 
++	/// Prefetch the cache entry that GetContactsFromCache will look at for this body pair, call this some time before processing the pair.
++	/// Can only be used while stepping (after PrepareConstraintBuffer).
++	void						PrefetchBodyPairFromCache(const BodyPair &inBodyPair) const;
++
+ 	/// Check if the contact points from the previous frame are reusable and if so copy them.
+ 	/// When the cache was usable and the pair has been handled: outPairHandled = true.
+ 	void						GetContactsFromCache(ContactAllocator &ioContactAllocator, Body &inBody1, Body &inBody2, bool &outPairHandled);
+@@ -385,6 +389,7 @@ private:
+ 
+ 		/// Find / create entry for BodyPair -> CachedBodyPair
+ 		const BPKeyValue *		Find(const BodyPair &inKey, uint64 inKeyHash) const;
++		void					PrefetchBodyPair(uint64 inKeyHash) const;
+ 		BPKeyValue *			Create(ContactAllocator &ioContactAllocator, const BodyPair &inKey, uint64 inKeyHash);
+ 		void					GetAllBodyPairsSorted(Array<const BPKeyValue *> &outAll) const;
+ 		void					GetAllManifoldsSorted(const CachedBodyPair &inBodyPair, Array<const MKeyValue *> &outAll) const;
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index 4910e3b..53d9e3e 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -963,6 +963,9 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 						}
+ 						else
+ 						{
++							// The pair will be processed some time later, prefetch the body pair cache entry that is needed then
++							mStep->mContext->mPhysicsSystem->mContactManager.PrefetchBodyPairFromCache(inPair);
++
+ 							// Store the pair in our own queue
+ 							mStep->mContext->mBodyPairs[mJobIndex * mStep->mMaxBodyPairsPerQueue + queue.mWriteIdx % mStep->mMaxBodyPairsPerQueue] = inPair;
+ 							++queue.mWriteIdx;
+-- 
+2.42.0.windows.2
+

@@ -1,0 +1,41 @@
+From 6620e209ed88a73cdc43ebef3c8915db50cbed3d Mon Sep 17 00:00:00 2001
+From: fiona-gladwin <fionagladwin@multicorewareinc.com>
+Date: Thu, 3 Dec 2026 21:28:21 +0530
+Subject: [PATCH] LargeIslandSplitter: Order the contacts of each parallel
+ split by constraint buffer offset
+
+---
+ Jolt/Physics/LargeIslandSplitter.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/Jolt/Physics/LargeIslandSplitter.cpp b/Jolt/Physics/LargeIslandSplitter.cpp
+index a34ca74..7bfccf7 100644
+--- a/Jolt/Physics/LargeIslandSplitter.cpp
++++ b/Jolt/Physics/LargeIslandSplitter.cpp
+@@ -10,6 +10,7 @@
+ #include <Jolt/Physics/Constraints/ContactConstraintManager.h>
+ #include <Jolt/Physics/Body/BodyManager.h>
+ #include <Jolt/Core/Profiler.h>
++#include <Jolt/Core/QuickSort.h>
+ #include <Jolt/Core/TempAllocator.h>
+ 
+ //#define JPH_LARGE_ISLAND_SPLITTER_DEBUG
+@@ -414,6 +415,15 @@ bool LargeIslandSplitter::SplitIsland(uint32 inIslandIndex, const IslandBuilder
+ 		*contact_buffer_cur[split]++ = contacts_start[c];
+ 	}
+ 
++	// Order the contacts of the parallel splits by their offset in the constraint buffer so that the solver reads the constraints in memory order.
++	// The contacts in a parallel split don't share a dynamic body so the order in which they are processed doesn't change the result.
++	// Note that we cannot do this for the non-parallel split.
++	for (uint s = 0; s < splits.mNumSplits; ++s)
++	{
++		const Split &split = splits.mSplits[s];
++		QuickSort(mContactAndConstraintIndices + split.mContactBufferBegin, mContactAndConstraintIndices + split.mContactBufferEnd);
++	}
++
+ 	// Split the constraints
+ 	for (uint c = 0; c < num_constraints_in_island; ++c)
+ 	{
+-- 
+2.42.0.windows.2
+

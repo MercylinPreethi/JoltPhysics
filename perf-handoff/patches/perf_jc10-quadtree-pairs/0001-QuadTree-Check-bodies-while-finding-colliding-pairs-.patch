@@ -1,0 +1,133 @@
+From c0d9b4619539e7fb8ca3078714196bb984a6b47f Mon Sep 17 00:00:00 2001
+From: fiona-gladwin <fionagladwin@multicorewareinc.com>
+Date: Thu, 3 Dec 2026 21:38:36 +0530
+Subject: [PATCH] QuadTree: Check bodies while finding colliding pairs instead
+ of pushing them on the stack and hoist the node page table
+
+---
+ Jolt/Core/FixedSizeFreeList.h                 | 20 +++++++
+ .../Physics/Collision/BroadPhase/QuadTree.cpp | 53 ++++++++++++-------
+ 2 files changed, 53 insertions(+), 20 deletions(-)
+
+diff --git a/Jolt/Core/FixedSizeFreeList.h b/Jolt/Core/FixedSizeFreeList.h
+index f779150..6563bdf 100644
+--- a/Jolt/Core/FixedSizeFreeList.h
++++ b/Jolt/Core/FixedSizeFreeList.h
+@@ -117,6 +117,26 @@ public:
+ 	/// Access an object by index.
+ 	inline const Object &	Get(uint32 inObjectIndex) const			{ return GetStorage(inObjectIndex).mObject; }
+ 
++	/// Allows accessing objects by index without reloading the page table and its configuration from the free list every time.
++	/// This is useful in a loop that writes to memory, since the compiler cannot prove that those writes don't modify the free list.
++	/// The view stays valid until the free list is destroyed and can access all objects that were constructed before they are accessed.
++	class View
++	{
++	public:
++		/// Access an object by index.
++		inline const Object &	Get(uint32 inObjectIndex) const			{ return mPages[inObjectIndex >> mPageShift][inObjectIndex & mObjectMask].mObject; }
++
++	private:
++		friend class FixedSizeFreeList;
++
++		ObjectStorage * const *	mPages;
++		uint32					mPageShift;
++		uint32					mObjectMask;
++	};
++
++	/// Get a view on the objects of this free list
++	inline View				GetView() const							{ View view; view.mPages = mPages; view.mPageShift = mPageShift; view.mObjectMask = mObjectMask; return view; }
++
+ 	/// Get the index of an object that was created by this free list
+ 	inline uint32			GetObjectIndex(const Object *inObject) const;
+ };
+diff --git a/Jolt/Physics/Collision/BroadPhase/QuadTree.cpp b/Jolt/Physics/Collision/BroadPhase/QuadTree.cpp
+index e2268c0..2778e61 100644
+--- a/Jolt/Physics/Collision/BroadPhase/QuadTree.cpp
++++ b/Jolt/Physics/Collision/BroadPhase/QuadTree.cpp
+@@ -1439,6 +1439,9 @@ void QuadTree::FindCollidingPairs(const BodyVector &inBodies, const BodyID *inAc
+ 	node_stack_array.resize(cStackSize);
+ 	NodeID *node_stack = node_stack_array.data();
+ 
++	// Get access to the nodes without having to reload the members of the allocator after every store to the stack
++	const Allocator::View nodes = mAllocator->GetView();
++
+ 	// Loop over all active bodies
+ 	for (int b1 = 0; b1 < inNumActiveBodies; ++b1)
+ 	{
+@@ -1454,6 +1457,24 @@ void QuadTree::FindCollidingPairs(const BodyVector &inBodies, const BodyID *inAc
+ 		AABox bounds1 = body1.GetWorldSpaceBounds();
+ 		bounds1.ExpandBy(Vec3::sReplicate(inSpeculativeContactDistance));
+ 
++		// Check a body that we found in the tree against body 1
++		auto check_body = [&](BodyID b2_id)
++		{
++			// Don't collide with self
++			if (b1_id != b2_id)
++			{
++				// Collision between dynamic pairs need to be picked up only once
++				const Body &body2 = *inBodies[b2_id.GetIndex()];
++				if (inObjectLayerPairFilter.ShouldCollide(body1.GetObjectLayer(), body2.GetObjectLayer())
++					&& Body::sFindCollidingPairsCanCollide(body1, body2)
++					&& bounds1.Overlaps(body2.GetWorldSpaceBounds())) // In the broadphase we widen the bounding box when a body moves, do a final check to see if the bounding boxes actually overlap
++				{
++					// Store potential hit between bodies
++					ioPairCollector.AddHit({ b1_id, b2_id });
++				}
++			}
++		};
++
+ 		// Test each body with the tree
+ 		node_stack[0] = root_node.GetNodeID();
+ 		int top = 0;
+@@ -1462,26 +1483,11 @@ void QuadTree::FindCollidingPairs(const BodyVector &inBodies, const BodyID *inAc
+ 			// Check if node is a body
+ 			NodeID child_node_id = node_stack[top];
+ 			if (child_node_id.IsBody())
+-			{
+-				// Don't collide with self
+-				BodyID b2_id = child_node_id.GetBodyID();
+-				if (b1_id != b2_id)
+-				{
+-					// Collision between dynamic pairs need to be picked up only once
+-					const Body &body2 = *inBodies[b2_id.GetIndex()];
+-					if (inObjectLayerPairFilter.ShouldCollide(body1.GetObjectLayer(), body2.GetObjectLayer())
+-						&& Body::sFindCollidingPairsCanCollide(body1, body2)
+-						&& bounds1.Overlaps(body2.GetWorldSpaceBounds())) // In the broadphase we widen the bounding box when a body moves, do a final check to see if the bounding boxes actually overlap
+-					{
+-						// Store potential hit between bodies
+-						ioPairCollector.AddHit({ b1_id, b2_id });
+-					}
+-				}
+-			}
++				check_body(child_node_id.GetBodyID());
+ 			else if (child_node_id.IsValid())
+ 			{
+ 				// Process normal node
+-				const Node &node = mAllocator->Get(child_node_id.GetNodeIndex());
++				const Node &node = nodes.Get(child_node_id.GetNodeIndex());
+ 				JPH_ASSERT(IsAligned(&node, JPH_CACHE_LINE_SIZE));
+ 
+ 				// Get bounds of 4 children
+@@ -1507,9 +1513,16 @@ void QuadTree::FindCollidingPairs(const BodyVector &inBodies, const BodyID *inAc
+ 						node_stack = node_stack_array.data();
+ 					}
+ 
+-					// Push them onto the stack
+-					child_ids.StoreInt4((uint32 *)&node_stack[top]);
+-					top += num_results;
++					// Check the bodies immediately and push only the nodes onto the stack (this overwrites the node that we're processing, which is not needed anymore)
++					NodeID overlapping_ids[4];
++					child_ids.StoreInt4((uint32 *)overlapping_ids);
++					int new_top = top;
++					for (int i = 0; i < num_results; ++i)
++						if (overlapping_ids[i].IsBody())
++							check_body(overlapping_ids[i].GetBodyID());
++						else
++							node_stack[new_top++] = overlapping_ids[i];
++					top = new_top;
+ 				}
+ 			}
+ 			--top;
+-- 
+2.42.0.windows.2
+
