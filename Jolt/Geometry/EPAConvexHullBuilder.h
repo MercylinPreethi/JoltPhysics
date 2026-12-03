@@ -65,6 +65,10 @@ public:
 		/// Constructor
 		inline			Triangle(int inIdx0, int inIdx1, int inIdx2, const Vec3 *inPositions);
 
+		/// Calculate 4 dot products at once: returns [inA0 . inB0, inA1 . inB1, inA2 . inB2, inA3 . inB3]
+		/// Each result is bit identical to Vec3::Dot
+		static inline Vec4 sDot4(Vec3Arg inA0, Vec3Arg inB0, Vec3Arg inA1, Vec3Arg inB1, Vec3Arg inA2, Vec3Arg inB2, Vec3Arg inA3, Vec3Arg inB3);
+
 		/// Check if triangle is facing inPosition
 		inline bool		IsFacing(Vec3Arg inPosition) const
 		{
@@ -709,6 +713,28 @@ private:
 
 JPH_PRECISE_MATH_ON
 
+Vec4 EPAConvexHullBuilder::Triangle::sDot4(Vec3Arg inA0, Vec3Arg inB0, Vec3Arg inA1, Vec3Arg inB1, Vec3Arg inA2, Vec3Arg inB2, Vec3Arg inA3, Vec3Arg inB3)
+{
+#if defined(JPH_USE_SSE4_1) && !defined(JPH_CROSS_PLATFORM_DETERMINISTIC)
+	// Transpose the component wise products so that we can sum the x, y and z components of all 4 dot products at once.
+	// Vec3::Dot calculates (x + y) + z, we use the same order so the results are bit identical (the W component is not used).
+	__m128 p0 = _mm_mul_ps(inA0.mValue, inB0.mValue);
+	__m128 p1 = _mm_mul_ps(inA1.mValue, inB1.mValue);
+	__m128 p2 = _mm_mul_ps(inA2.mValue, inB2.mValue);
+	__m128 p3 = _mm_mul_ps(inA3.mValue, inB3.mValue);
+	__m128 xy01 = _mm_unpacklo_ps(p0, p1); // [p0.x, p1.x, p0.y, p1.y]
+	__m128 xy23 = _mm_unpacklo_ps(p2, p3); // [p2.x, p3.x, p2.y, p3.y]
+	__m128 zw01 = _mm_unpackhi_ps(p0, p1); // [p0.z, p1.z, p0.w, p1.w]
+	__m128 zw23 = _mm_unpackhi_ps(p2, p3); // [p2.z, p3.z, p2.w, p3.w]
+	__m128 x = _mm_movelh_ps(xy01, xy23); // [p0.x, p1.x, p2.x, p3.x]
+	__m128 y = _mm_movehl_ps(xy23, xy01); // [p0.y, p1.y, p2.y, p3.y]
+	__m128 z = _mm_movelh_ps(zw01, zw23); // [p0.z, p1.z, p2.z, p3.z]
+	return Vec4(_mm_add_ps(_mm_add_ps(x, y), z));
+#else
+	return Vec4(inA0.Dot(inB0), inA1.Dot(inB1), inA2.Dot(inB2), inA3.Dot(inB3));
+#endif
+}
+
 EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, const Vec3 *inPositions)
 {
 	// Fill in indexes
@@ -740,21 +766,26 @@ EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, con
 	// The difference in normals is most pronounced when one edge is much smaller than the others (in which case the other 2 must have roughly the same length).
 	// Therefore we can suffice by just picking the shortest from 2 edges and use that with the 3rd edge to calculate the normal.
 	// We first check which of the edges is shorter.
-	float y20_dot_y20 = y20.Dot(y20);
-	float y21_dot_y21 = y21.Dot(y21);
+	Vec4 dots = sDot4(y20, y20, y21, y21, y10, y10, y10, y20);
+	float y20_dot_y20 = dots.GetX();
+	float y21_dot_y21 = dots.GetY();
+	float y10_dot_y10 = dots.GetZ();
 	if (y20_dot_y20 < y21_dot_y21)
 	{
 		// We select the edges y10 and y20
 		mNormal = y10.CrossPrecise(y20);
 
+		// Calculate all dot products that depend on the normal and the reference vertex at once
+		Vec4 normal_dots = sDot4(mNormal, mNormal, mCentroid, mNormal, y0, y10, y0, y20);
+
 		// Check if triangle is degenerate
-		float normal_len_sq = mNormal.LengthSq();
+		float normal_len_sq = normal_dots.GetX();
 		if (normal_len_sq > cMinTriangleArea)
 		{
 			// Determine distance between triangle and origin: distance = (centroid - origin) . normal / |normal|
 			// Note that this way of calculating the closest point is much more accurate than first calculating barycentric coordinates and then calculating the closest
 			// point based on those coordinates. Note that we preserve the sign of the distance to check on which side the origin is.
-			float c_dot_n = mCentroid.Dot(mNormal);
+			float c_dot_n = normal_dots.GetY();
 			mClosestLenSq = abs(c_dot_n) * c_dot_n / normal_len_sq;
 
 			// Calculate closest point to origin using barycentric coordinates:
@@ -771,13 +802,12 @@ EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, con
 			// (y10 = y1 - y0 etc.)
 			//
 			// Cramers rule to invert matrix:
-			float y10_dot_y10 = y10.LengthSq();
-			float y10_dot_y20 = y10.Dot(y20);
+			float y10_dot_y20 = dots.GetW();
 			float determinant = DifferenceOfProducts(y10_dot_y10, y20_dot_y20, y10_dot_y20, y10_dot_y20);
 			if (determinant > 0.0f) // If determinant == 0 then the system is linearly dependent and the triangle is degenerate, since y10.10 * y20.y20 > y10.y20^2 it should also be > 0
 			{
-				float y0_dot_y10 = y0.Dot(y10);
-				float y0_dot_y20 = y0.Dot(y20);
+				float y0_dot_y10 = normal_dots.GetZ();
+				float y0_dot_y20 = normal_dots.GetW();
 				float l0 = DifferenceOfProducts(y10_dot_y20, y0_dot_y20, y20_dot_y20, y0_dot_y10) / determinant;
 				float l1 = DifferenceOfProducts(y10_dot_y20, y0_dot_y10, y10_dot_y10, y0_dot_y20) / determinant;
 				mLambda[0] = l0;
@@ -797,12 +827,15 @@ EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, con
 		// We select the edges y10 and y21
 		mNormal = y10.CrossPrecise(y21);
 
+		// Calculate all dot products that depend on the normal and the reference vertex at once
+		Vec4 normal_dots = sDot4(mNormal, mNormal, mCentroid, mNormal, y1, y10, y1, y21);
+
 		// Check if triangle is degenerate
-		float normal_len_sq = mNormal.LengthSq();
+		float normal_len_sq = normal_dots.GetX();
 		if (normal_len_sq > cMinTriangleArea)
 		{
 			// Again calculate distance between triangle and origin
-			float c_dot_n = mCentroid.Dot(mNormal);
+			float c_dot_n = normal_dots.GetY();
 			mClosestLenSq = abs(c_dot_n) * c_dot_n / normal_len_sq;
 
 			// Calculate closest point to origin using barycentric coordinates but this time using y1 as the reference vertex
@@ -817,13 +850,12 @@ EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, con
 			// | -y10.y21  y21.y21 | | l1 |   | -y1.y21 |
 			//
 			// Cramers rule to invert matrix:
-			float y10_dot_y10 = y10.LengthSq();
 			float y10_dot_y21 = y10.Dot(y21);
 			float determinant = DifferenceOfProducts(y10_dot_y10, y21_dot_y21, y10_dot_y21, y10_dot_y21);
 			if (determinant > 0.0f)
 			{
-				float y1_dot_y10 = y1.Dot(y10);
-				float y1_dot_y21 = y1.Dot(y21);
+				float y1_dot_y10 = normal_dots.GetZ();
+				float y1_dot_y21 = normal_dots.GetW();
 				float l0 = DifferenceOfProducts(y21_dot_y21, y1_dot_y10, y10_dot_y21, y1_dot_y21) / determinant;
 				float l1 = DifferenceOfProducts(y10_dot_y21, y1_dot_y10, y10_dot_y10, y1_dot_y21) / determinant;
 				mLambda[0] = l0;
