@@ -328,7 +328,8 @@ public:
 		for (int i = 0; i < num_edges; ++i)
 		{
 			// Create new triangle
-			Triangle *nt = CreateTriangle(edges[i].mStartIdx, edges[(i + 1) % num_edges].mStartIdx, inIdx);
+			int next = i + 1 < num_edges? i + 1 : 0;
+			Triangle *nt = CreateTriangle(edges[i].mStartIdx, edges[next].mStartIdx, inIdx);
 			if (nt == nullptr)
 				return false;
 			outTriangles.push_back(nt);
@@ -342,8 +343,9 @@ public:
 		// Link edges
 		for (int i = 0; i < num_edges; ++i)
 		{
+			int next = i + 1 < num_edges? i + 1 : 0;
 			sLinkTriangle(outTriangles[i], 0, edges[i].mNeighbourTriangle, edges[i].mNeighbourEdge);
-			sLinkTriangle(outTriangles[i], 1, outTriangles[(i + 1) % num_edges], 2);
+			sLinkTriangle(outTriangles[i], 1, outTriangles[next], 2);
 		}
 
 #ifdef JPH_EPA_CONVEX_BUILDER_VALIDATE
@@ -501,7 +503,11 @@ private:
 			else
 			{
 				// Visit neighbour
-				Edge &e = cur_entry.mTriangle->mEdge[(cur_entry.mEdge + cur_entry.mIter) % 3];
+				// Both mEdge and mIter are in the range [0, 2] so a conditional subtract is enough to wrap around
+				int edge_idx = cur_entry.mEdge + cur_entry.mIter;
+				if (edge_idx >= 3)
+					edge_idx -= 3;
+				Edge &e = cur_entry.mTriangle->mEdge[edge_idx];
 				Triangle *n = e.mNeighbourTriangle;
 				if (n != nullptr && !n->mRemoved)
 				{
