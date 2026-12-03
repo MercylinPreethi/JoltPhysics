@@ -931,7 +931,7 @@ void ContactConstraintManager::TemplatedGetContactsFromCache(ContactAllocator &i
 			{
 				const MotionProperties *mp1 = inBody1.GetMotionPropertiesUnchecked();
 				constraint->mInvMass1 = settings.mInvMassScale1 * mp1->GetInverseMass();
-				inv_i1 = settings.mInvInertiaScale1 * mp1->GetInverseInertiaForRotation(rotation1);
+				inv_i1 = settings.mInvInertiaScale1 * mp1->GetInverseInertiaForBodyRotationInternal(inBody1.GetRotation(), rotation1);
 			}
 			else
 			{
@@ -944,7 +944,7 @@ void ContactConstraintManager::TemplatedGetContactsFromCache(ContactAllocator &i
 			{
 				const MotionProperties *mp2 = inBody2.GetMotionPropertiesUnchecked();
 				constraint->mInvMass2 = settings.mInvMassScale2 * mp2->GetInverseMass();
-				inv_i2 = settings.mInvInertiaScale2 * mp2->GetInverseInertiaForRotation(rotation2);
+				inv_i2 = settings.mInvInertiaScale2 * mp2->GetInverseInertiaForBodyRotationInternal(inBody2.GetRotation(), rotation2);
 			}
 			else
 			{
@@ -1225,7 +1225,7 @@ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &i
 		{
 			const MotionProperties *mp1 = inBody1.GetMotionPropertiesUnchecked();
 			constraint->mInvMass1 = settings.mInvMassScale1 * mp1->GetInverseMass();
-			inv_i1 = settings.mInvInertiaScale1 * mp1->GetInverseInertiaForRotation(inverse_transform_body1.Transposed3x3());
+			inv_i1 = settings.mInvInertiaScale1 * mp1->GetInverseInertiaForBodyRotationInternal(inBody1.GetRotation(), inverse_transform_body1.Transposed3x3());
 		}
 		else
 		{
@@ -1238,7 +1238,7 @@ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &i
 		{
 			const MotionProperties *mp2 = inBody2.GetMotionPropertiesUnchecked();
 			constraint->mInvMass2 = settings.mInvMassScale2 * mp2->GetInverseMass();
-			inv_i2 = settings.mInvInertiaScale2 * mp2->GetInverseInertiaForRotation(inverse_transform_body2.Transposed3x3());
+			inv_i2 = settings.mInvInertiaScale2 * mp2->GetInverseInertiaForBodyRotationInternal(inBody2.GetRotation(), inverse_transform_body2.Transposed3x3());
 		}
 		else
 		{

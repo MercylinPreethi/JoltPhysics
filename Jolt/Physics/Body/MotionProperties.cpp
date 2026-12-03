@@ -58,6 +58,10 @@ void MotionProperties::SetMassProperties(EAllowedDOFs inAllowedDOFs, const MassP
 	}
 
 	JPH_ASSERT(mInvMass != 0.0f || mInvInertiaDiagonal != Vec3::sZero(), "Can't lock all axes, use a static body for this. This will crash with a division by zero later!");
+
+	// Update the cached values that depend on the inertia
+	mInertiaRotationMatrix = Mat44::sRotation(mInertiaRotation);
+	InvalidateCachedInverseInertia();
 }
 
 void MotionProperties::SaveState(StateRecorder &inStream) const

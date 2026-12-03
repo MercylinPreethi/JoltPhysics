@@ -794,6 +794,9 @@ void PhysicsSystem::JobApplyGravity(const PhysicsUpdateContext *ioContext, Physi
 				MotionProperties *mp = body.GetMotionProperties();
 				Quat rotation = body.GetRotation();
 
+				// Calculate the inverse inertia in world space once, instead of once for every contact constraint of this body. The rotation doesn't change until the bodies are integrated.
+				mp->CacheInverseInertiaInternal(rotation);
+
 				if (body.GetApplyGyroscopicForce())
 					mp->ApplyGyroscopicForceInternal(rotation, delta_time);
 

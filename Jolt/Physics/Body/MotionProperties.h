@@ -123,7 +123,7 @@ public:
 	/// Note that mass and inertia are linearly related (e.g. inertia of a sphere with mass m and radius r is \f$2/5 \: m \: r^2\f$).
 	/// If you change inertia, mass should probably change as well. You can use ScaleToMass to update mass and inertia at the same time.
 	/// If all your rotation degrees of freedom are restricted, make sure this is zero (see EAllowedDOFs).
-	void					SetInverseInertia(Vec3Arg inDiagonal, QuatArg inRot)			{ mInvInertiaDiagonal = inDiagonal; mInertiaRotation = inRot; }
+	void					SetInverseInertia(Vec3Arg inDiagonal, QuatArg inRot)			{ mInvInertiaDiagonal = inDiagonal; mInertiaRotation = inRot; mInertiaRotationMatrix = Mat44::sRotation(inRot); InvalidateCachedInverseInertia(); }
 
 	/// Sets the mass to inMass and scale the inertia tensor based on the ratio between the old and new mass.
 	/// Note that this only works when the current mass is finite (i.e. the body is dynamic and translational degrees of freedom are not restricted).
@@ -250,6 +250,13 @@ public:
 	inline void				SubAngularVelocityStep(Vec3Arg inAngularVelocityChange)			{ ApplyAngularVelocityStep(mAngularVelocity - inAngularVelocityChange); }
 	///@}
 
+	/// Calculate the inverse inertia in world space for the current rotation of the body and cache it so that the contact constraints of this body can reuse it (should only be called by the PhysicsSystem)
+	inline void				CacheInverseInertiaInternal(QuatArg inBodyRotation);
+
+	/// Same as GetInverseInertiaForRotation(inBodyRotationMatrix) but returns the result cached by CacheInverseInertiaInternal if that was done for the same rotation.
+	/// inBodyRotationMatrix must be equal to Mat44::sRotation(inBodyRotation).
+	inline Mat44			GetInverseInertiaForBodyRotationInternal(QuatArg inBodyRotation, Mat44Arg inBodyRotationMatrix) const;
+
 	/// Apply the gyroscopic force (aka Dzhanibekov effect, see https://en.wikipedia.org/wiki/Tennis_racket_theorem)
 	inline void				ApplyGyroscopicForceInternal(QuatArg inBodyRotation, float inDeltaTime);
 
@@ -288,6 +295,9 @@ private:
 	friend class BodyManager;
 	friend class Body;
 
+	/// Make sure that GetInverseInertiaForBodyRotationInternal doesn't return a result that was calculated with an old inertia
+	JPH_INLINE void			InvalidateCachedInverseInertia()								{ mCachedInverseInertiaRotation = Quat(Vec4::sNaN()); }
+
 	// 1st cache line
 	// 16 byte aligned
 	Vec3					mLinearVelocity { Vec3::sZero() };								///< World space linear velocity of the center of mass (m/s)
@@ -322,6 +332,9 @@ private:
 #endif // JPH_DOUBLE_PRECISION
 	Sphere					mSleepTestSpheres[3];											///< Measure motion for 3 points on the body to see if it is resting: COM, COM + largest bounding box axis, COM + second largest bounding box axis
 	float					mSleepTestTimer;												///< How long this body has been within the movement tolerance
+	Mat44					mInertiaRotationMatrix;											///< Mat44::sRotation(mInertiaRotation), cached because it is needed every time the inverse inertia is calculated for a rotation
+	Mat44					mCachedInverseInertia;											///< GetInverseInertiaForRotation(Mat44::sRotation(mCachedInverseInertiaRotation)), see CacheInverseInertiaInternal
+	Quat					mCachedInverseInertiaRotation = Quat(Vec4::sNaN());				///< Rotation of the body for which mCachedInverseInertia was calculated, NaN if there is no valid cache
 
 #ifdef JPH_ENABLE_ASSERTS
 	EBodyType				mCachedBodyType;												///< Copied from Body::mBodyType and cached for asserting purposes

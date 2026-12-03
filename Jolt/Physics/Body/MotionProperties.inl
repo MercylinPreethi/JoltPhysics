@@ -55,6 +55,7 @@ inline void MotionProperties::ScaleToMass(float inMass)
 	float new_inv_mass = 1.0f / inMass;
 	mInvInertiaDiagonal *= new_inv_mass / mInvMass;
 	mInvMass = new_inv_mass;
+	InvalidateCachedInverseInertia();
 }
 
 inline Mat44 MotionProperties::GetLocalSpaceInverseInertia() const
@@ -67,7 +68,7 @@ Mat44 MotionProperties::GetInverseInertiaForRotation(Mat44Arg inRotation) const
 {
 	JPH_ASSERT(mCachedMotionType == EMotionType::Dynamic);
 
-	Mat44 rotation = inRotation.Multiply3x3(Mat44::sRotation(mInertiaRotation));
+	Mat44 rotation = inRotation.Multiply3x3(mInertiaRotationMatrix);
 	Mat44 rotation_mul_scale_transposed(mInvInertiaDiagonal.SplatX() * rotation.GetColumn4(0), mInvInertiaDiagonal.SplatY() * rotation.GetColumn4(1), mInvInertiaDiagonal.SplatZ() * rotation.GetColumn4(2), Vec4(0, 0, 0, 1));
 	Mat44 inverse_inertia = rotation.Multiply3x3RightTransposed(rotation_mul_scale_transposed);
 
@@ -78,6 +79,21 @@ Mat44 MotionProperties::GetInverseInertiaForRotation(Mat44Arg inRotation) const
 	inverse_inertia.SetColumn4(2, Vec4::sAnd(inverse_inertia.GetColumn4(2), Vec4::sAnd(angular_dofs_mask, angular_dofs_mask.SplatZ())));
 
 	return inverse_inertia;
+}
+
+void MotionProperties::CacheInverseInertiaInternal(QuatArg inBodyRotation)
+{
+	mCachedInverseInertia = GetInverseInertiaForRotation(Mat44::sRotation(inBodyRotation));
+	mCachedInverseInertiaRotation = inBodyRotation;
+}
+
+Mat44 MotionProperties::GetInverseInertiaForBodyRotationInternal(QuatArg inBodyRotation, Mat44Arg inBodyRotationMatrix) const
+{
+	// Compare the bits of the rotations (instead of the values) so that we're sure to get exactly the same result as when calculating it
+	if (UVec4::sEquals(inBodyRotation.GetXYZW().ReinterpretAsInt(), mCachedInverseInertiaRotation.GetXYZW().ReinterpretAsInt()).TestAllTrue())
+		return mCachedInverseInertia;
+
+	return GetInverseInertiaForRotation(inBodyRotationMatrix);
 }
 
 Vec3 MotionProperties::MultiplyWorldSpaceInverseInertiaByVector(QuatArg inBodyRotation, Vec3Arg inV) const
