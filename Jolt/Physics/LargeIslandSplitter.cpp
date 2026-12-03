@@ -10,6 +10,7 @@
 #include <Jolt/Physics/Constraints/ContactConstraintManager.h>
 #include <Jolt/Physics/Body/BodyManager.h>
 #include <Jolt/Core/Profiler.h>
+#include <Jolt/Core/QuickSort.h>
 #include <Jolt/Core/TempAllocator.h>
 
 //#define JPH_LARGE_ISLAND_SPLITTER_DEBUG
@@ -412,6 +413,15 @@ bool LargeIslandSplitter::SplitIsland(uint32 inIslandIndex, const IslandBuilder 
 	{
 		uint split = split_remap_table[contact_split_idx[c]];
 		*contact_buffer_cur[split]++ = contacts_start[c];
+	}
+
+	// Order the contacts of the parallel splits by their offset in the constraint buffer so that the solver reads the constraints in memory order.
+	// The contacts in a parallel split don't share a dynamic body so the order in which they are processed doesn't change the result.
+	// Note that we cannot do this for the non-parallel split.
+	for (uint s = 0; s < splits.mNumSplits; ++s)
+	{
+		const Split &split = splits.mSplits[s];
+		QuickSort(mContactAndConstraintIndices + split.mContactBufferBegin, mContactAndConstraintIndices + split.mContactBufferEnd);
 	}
 
 	// Split the constraints
