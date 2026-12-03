@@ -1488,12 +1488,10 @@ void ContactConstraintManager::SortContacts(uint32 *ioConstraintOffsetBegin, uin
 {
 	JPH_PROFILE_FUNCTION();
 
-	// Comparator that looks up the constraints
 	auto compare_constraints = [this](uint32 inLHS, uint32 inRHS) {
 		const ContactConstraintBase &lhs = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + inLHS);
 		const ContactConstraintBase &rhs = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + inRHS);
 
-		// Most of the time the sort key will be different so we sort on that
 		if (lhs.mSortKey != rhs.mSortKey)
 			return lhs.mSortKey < rhs.mSortKey;
 
@@ -1509,7 +1507,7 @@ void ContactConstraintManager::SortContacts(uint32 *ioConstraintOffsetBegin, uin
 		return false;
 	};
 
-	// For small arrays it is not worth copying the keys
+	// Skip the copy for small arrays
 	size_t num_constraints = size_t(inConstraintOffsetEnd - ioConstraintOffsetBegin);
 	if (num_constraints <= 64)
 	{
@@ -1517,7 +1515,7 @@ void ContactConstraintManager::SortContacts(uint32 *ioConstraintOffsetBegin, uin
 		return;
 	}
 
-	// Copy the sort key next to the offset so that the sort doesn't need to dereference the constraint for every comparison
+	// Sort (key, offset) entries so the sort does not dereference the constraints
 	struct SortEntry
 	{
 		uint64					mSortKey;
@@ -1532,17 +1530,72 @@ void ContactConstraintManager::SortContacts(uint32 *ioConstraintOffsetBegin, uin
 		entries[i].mOffset = offset;
 	}
 
-	QuickSort(entries.begin(), entries.end(), [&compare_constraints](const SortEntry &inLHS, const SortEntry &inRHS) {
-		// Most of the time the sort key will be different so we sort on that
+	auto compare_entries = [&compare_constraints](const SortEntry &inLHS, const SortEntry &inRHS) {
 		if (inLHS.mSortKey != inRHS.mSortKey)
 			return inLHS.mSortKey < inRHS.mSortKey;
 
 		// Fall back to the full comparison
 		return compare_constraints(inLHS.mOffset, inRHS.mOffset);
-	});
+	};
+
+	Array<SortEntry> temp; // Scratch space for the radix sort
+	const SortEntry *sorted = entries.data();
+	if (num_constraints <= 256)
+	{
+		QuickSort(entries.begin(), entries.end(), compare_entries);
+	}
+	else
+	{
+		// Radix sort on the upper 32 bits of the key (3 passes of 11 bits)
+		constexpr uint cBitsPerPass = 11;
+		constexpr uint cNumBuckets = 1 << cBitsPerPass;
+		constexpr uint cNumPasses = 3;
+		uint32 offsets[cNumPasses][cNumBuckets] = {};
+		for (const SortEntry &e : entries)
+		{
+			uint32 key = uint32(e.mSortKey >> 32);
+			for (uint pass = 0; pass < cNumPasses; ++pass)
+				++offsets[pass][(key >> (pass * cBitsPerPass)) & (cNumBuckets - 1)];
+		}
+
+		// Convert the histograms to start offsets
+		for (uint pass = 0; pass < cNumPasses; ++pass)
+		{
+			uint32 sum = 0;
+			for (uint32 &o : offsets[pass])
+			{
+				uint32 count = o;
+				o = sum;
+				sum += count;
+			}
+		}
+
+		// Scatter (an odd number of passes, so the result ends up in temp)
+		temp.resize(num_constraints);
+		SortEntry *src = entries.data();
+		SortEntry *dst = temp.data();
+		for (uint pass = 0; pass < cNumPasses; ++pass)
+		{
+			for (const SortEntry *e = src, *e_end = src + num_constraints; e < e_end; ++e)
+				dst[offsets[pass][((e->mSortKey >> 32) >> (pass * cBitsPerPass)) & (cNumBuckets - 1)]++] = *e;
+			std::swap(src, dst);
+		}
+
+		// Sort runs with equal upper 32 bits using the full comparison
+		sorted = src;
+		for (size_t i = 0; i < num_constraints; )
+		{
+			size_t j = i + 1;
+			while (j < num_constraints && (sorted[j].mSortKey >> 32) == (sorted[i].mSortKey >> 32))
+				++j;
+			if (j - i > 1)
+				QuickSort(src + i, src + j, compare_entries);
+			i = j;
+		}
+	}
 
 	for (size_t i = 0; i < num_constraints; ++i)
-		ioConstraintOffsetBegin[i] = entries[i].mOffset;
+		ioConstraintOffsetBegin[i] = sorted[i].mOffset;
 }
 
 void ContactConstraintManager::FinalizeContactCacheAndCallContactPointRemovedCallbacks(uint inExpectedNumBodyPairs, uint inExpectedNumManifolds)
