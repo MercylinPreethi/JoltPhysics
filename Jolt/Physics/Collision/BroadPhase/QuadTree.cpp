@@ -1439,6 +1439,9 @@ void QuadTree::FindCollidingPairs(const BodyVector &inBodies, const BodyID *inAc
 	node_stack_array.resize(cStackSize);
 	NodeID *node_stack = node_stack_array.data();
 
+	// Get access to the nodes without having to reload the members of the allocator after every store to the stack
+	const Allocator::View nodes = mAllocator->GetView();
+
 	// Loop over all active bodies
 	for (int b1 = 0; b1 < inNumActiveBodies; ++b1)
 	{
@@ -1454,6 +1457,24 @@ void QuadTree::FindCollidingPairs(const BodyVector &inBodies, const BodyID *inAc
 		AABox bounds1 = body1.GetWorldSpaceBounds();
 		bounds1.ExpandBy(Vec3::sReplicate(inSpeculativeContactDistance));
 
+		// Check a body that we found in the tree against body 1
+		auto check_body = [&](BodyID b2_id)
+		{
+			// Don't collide with self
+			if (b1_id != b2_id)
+			{
+				// Collision between dynamic pairs need to be picked up only once
+				const Body &body2 = *inBodies[b2_id.GetIndex()];
+				if (inObjectLayerPairFilter.ShouldCollide(body1.GetObjectLayer(), body2.GetObjectLayer())
+					&& Body::sFindCollidingPairsCanCollide(body1, body2)
+					&& bounds1.Overlaps(body2.GetWorldSpaceBounds())) // In the broadphase we widen the bounding box when a body moves, do a final check to see if the bounding boxes actually overlap
+				{
+					// Store potential hit between bodies
+					ioPairCollector.AddHit({ b1_id, b2_id });
+				}
+			}
+		};
+
 		// Test each body with the tree
 		node_stack[0] = root_node.GetNodeID();
 		int top = 0;
@@ -1462,26 +1483,11 @@ void QuadTree::FindCollidingPairs(const BodyVector &inBodies, const BodyID *inAc
 			// Check if node is a body
 			NodeID child_node_id = node_stack[top];
 			if (child_node_id.IsBody())
-			{
-				// Don't collide with self
-				BodyID b2_id = child_node_id.GetBodyID();
-				if (b1_id != b2_id)
-				{
-					// Collision between dynamic pairs need to be picked up only once
-					const Body &body2 = *inBodies[b2_id.GetIndex()];
-					if (inObjectLayerPairFilter.ShouldCollide(body1.GetObjectLayer(), body2.GetObjectLayer())
-						&& Body::sFindCollidingPairsCanCollide(body1, body2)
-						&& bounds1.Overlaps(body2.GetWorldSpaceBounds())) // In the broadphase we widen the bounding box when a body moves, do a final check to see if the bounding boxes actually overlap
-					{
-						// Store potential hit between bodies
-						ioPairCollector.AddHit({ b1_id, b2_id });
-					}
-				}
-			}
+				check_body(child_node_id.GetBodyID());
 			else if (child_node_id.IsValid())
 			{
 				// Process normal node
-				const Node &node = mAllocator->Get(child_node_id.GetNodeIndex());
+				const Node &node = nodes.Get(child_node_id.GetNodeIndex());
 				JPH_ASSERT(IsAligned(&node, JPH_CACHE_LINE_SIZE));
 
 				// Get bounds of 4 children
@@ -1507,9 +1513,16 @@ void QuadTree::FindCollidingPairs(const BodyVector &inBodies, const BodyID *inAc
 						node_stack = node_stack_array.data();
 					}
 
-					// Push them onto the stack
-					child_ids.StoreInt4((uint32 *)&node_stack[top]);
-					top += num_results;
+					// Check the bodies immediately and push only the nodes onto the stack (this overwrites the node that we're processing, which is not needed anymore)
+					NodeID overlapping_ids[4];
+					child_ids.StoreInt4((uint32 *)overlapping_ids);
+					int new_top = top;
+					for (int i = 0; i < num_results; ++i)
+						if (overlapping_ids[i].IsBody())
+							check_body(overlapping_ids[i].GetBodyID());
+						else
+							node_stack[new_top++] = overlapping_ids[i];
+					top = new_top;
 				}
 			}
 			--top;

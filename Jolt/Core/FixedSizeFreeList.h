@@ -117,6 +117,26 @@ public:
 	/// Access an object by index.
 	inline const Object &	Get(uint32 inObjectIndex) const			{ return GetStorage(inObjectIndex).mObject; }
 
+	/// Allows accessing objects by index without reloading the page table and its configuration from the free list every time.
+	/// This is useful in a loop that writes to memory, since the compiler cannot prove that those writes don't modify the free list.
+	/// The view stays valid until the free list is destroyed and can access all objects that were constructed before they are accessed.
+	class View
+	{
+	public:
+		/// Access an object by index.
+		inline const Object &	Get(uint32 inObjectIndex) const			{ return mPages[inObjectIndex >> mPageShift][inObjectIndex & mObjectMask].mObject; }
+
+	private:
+		friend class FixedSizeFreeList;
+
+		ObjectStorage * const *	mPages;
+		uint32					mPageShift;
+		uint32					mObjectMask;
+	};
+
+	/// Get a view on the objects of this free list
+	inline View				GetView() const							{ View view; view.mPages = mPages; view.mPageShift = mPageShift; view.mObjectMask = mObjectMask; return view; }
+
 	/// Get the index of an object that was created by this free list
 	inline uint32			GetObjectIndex(const Object *inObject) const;
 };
