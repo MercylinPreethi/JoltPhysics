@@ -63,7 +63,8 @@ public:
 	{
 	public:
 		/// Constructor
-		inline			Triangle(int inIdx0, int inIdx1, int inIdx2, const Vec3 *inPositions);
+		/// @param inClosestDistSq When mClosestLenSq >= inClosestDistSq (and >= 0) AddPoint will not put this triangle in the priority queue, in that case mLambda, mLambdaRelativeTo0 and mClosestPointInterior are not calculated
+		inline			Triangle(int inIdx0, int inIdx1, int inIdx2, const Vec3 *inPositions, float inClosestDistSq = FLT_MAX);
 
 		/// Check if triangle is facing inPosition
 		inline bool		IsFacing(Vec3Arg inPosition) const
@@ -124,7 +125,7 @@ public:
 		}
 
 		/// Allocate a new triangle with 3 indexes
-		Triangle *		CreateTriangle(int inIdx0, int inIdx1, int inIdx2, const Vec3 *inPositions)
+		Triangle *		CreateTriangle(int inIdx0, int inIdx1, int inIdx2, const Vec3 *inPositions, float inClosestDistSq)
 		{
 			Triangle *t;
 			if (mNextFree != nullptr)
@@ -143,7 +144,7 @@ public:
 			}
 
 			// Call constructor
-			new (t) Triangle(inIdx0, inIdx1, inIdx2, inPositions);
+			new (t) Triangle(inIdx0, inIdx1, inIdx2, inPositions, inClosestDistSq);
 
 			return t;
 		}
@@ -328,7 +329,7 @@ public:
 		for (int i = 0; i < num_edges; ++i)
 		{
 			// Create new triangle
-			Triangle *nt = CreateTriangle(edges[i].mStartIdx, edges[(i + 1) % num_edges].mStartIdx, inIdx);
+			Triangle *nt = CreateTriangle(edges[i].mStartIdx, edges[(i + 1) % num_edges].mStartIdx, inIdx, inClosestDistSq);
 			if (nt == nullptr)
 				return false;
 			outTriangles.push_back(nt);
@@ -384,10 +385,10 @@ public:
 
 private:
 	/// Create a new triangle
-	Triangle *			CreateTriangle(int inIdx1, int inIdx2, int inIdx3)
+	Triangle *			CreateTriangle(int inIdx1, int inIdx2, int inIdx3, float inClosestDistSq = FLT_MAX)
 	{
 		// Call provider to create triangle
-		Triangle *t = mFactory.CreateTriangle(inIdx1, inIdx2, inIdx3, mPositions.data());
+		Triangle *t = mFactory.CreateTriangle(inIdx1, inIdx2, inIdx3, mPositions.data(), inClosestDistSq);
 		if (t == nullptr)
 			return nullptr;
 
@@ -709,7 +710,7 @@ private:
 
 JPH_PRECISE_MATH_ON
 
-EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, const Vec3 *inPositions)
+EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, const Vec3 *inPositions, float inClosestDistSq)
 {
 	// Fill in indexes
 	JPH_ASSERT(inIdx0 != inIdx1 && inIdx0 != inIdx2 && inIdx1 != inIdx2);
@@ -756,6 +757,10 @@ EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, con
 			// point based on those coordinates. Note that we preserve the sign of the distance to check on which side the origin is.
 			float c_dot_n = mCentroid.Dot(mNormal);
 			mClosestLenSq = abs(c_dot_n) * c_dot_n / normal_len_sq;
+
+			// If AddPoint is not going to put this triangle in the priority queue, nobody will read the barycentric coordinates or the interior flag
+			if (mClosestLenSq >= inClosestDistSq && mClosestLenSq >= 0.0f)
+				return;
 
 			// Calculate closest point to origin using barycentric coordinates:
 			//
@@ -804,6 +809,10 @@ EPAConvexHullBuilder::Triangle::Triangle(int inIdx0, int inIdx1, int inIdx2, con
 			// Again calculate distance between triangle and origin
 			float c_dot_n = mCentroid.Dot(mNormal);
 			mClosestLenSq = abs(c_dot_n) * c_dot_n / normal_len_sq;
+
+			// See above
+			if (mClosestLenSq >= inClosestDistSq && mClosestLenSq >= 0.0f)
+				return;
 
 			// Calculate closest point to origin using barycentric coordinates but this time using y1 as the reference vertex
 			//
