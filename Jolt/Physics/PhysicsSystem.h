@@ -330,6 +330,9 @@ private:
 	/// Number of contacts that need to be queued before another narrow phase job is started
 	static constexpr int		cNarrowPhaseBatchSize = 16;
 
+	/// Number of body pairs that the broadphase job queues before it makes them visible to the other narrow phase jobs
+	static constexpr uint32		cBodyPairPublishBatchSize = 8;
+
 	/// Number of continuous collision shape casts that need to be queued before another job is started
 	static constexpr int		cNumCCDBodiesPerJob = 4;
 
