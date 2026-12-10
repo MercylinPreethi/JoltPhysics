@@ -1488,7 +1488,8 @@ void ContactConstraintManager::SortContacts(uint32 *ioConstraintOffsetBegin, uin
 {
 	JPH_PROFILE_FUNCTION();
 
-	QuickSort(ioConstraintOffsetBegin, inConstraintOffsetEnd, [this](uint32 inLHS, uint32 inRHS) {
+	// Comparator that looks up the constraints
+	auto compare_constraints = [this](uint32 inLHS, uint32 inRHS) {
 		const ContactConstraintBase &lhs = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + inLHS);
 		const ContactConstraintBase &rhs = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + inRHS);
 
@@ -1506,7 +1507,98 @@ void ContactConstraintManager::SortContacts(uint32 *ioConstraintOffsetBegin, uin
 
 		JPH_ASSERT(inLHS == inRHS, "Hash collision, ordering will be inconsistent");
 		return false;
-	});
+	};
+
+	// For small arrays it is not worth copying the keys
+	size_t num_constraints = size_t(inConstraintOffsetEnd - ioConstraintOffsetBegin);
+	if (num_constraints <= 64)
+	{
+		QuickSort(ioConstraintOffsetBegin, inConstraintOffsetEnd, compare_constraints);
+		return;
+	}
+
+	// Copy the sort key next to the offset so that the sort doesn't need to dereference the constraint for every comparison
+	struct SortEntry
+	{
+		uint64					mSortKey;
+		uint32					mOffset;
+	};
+	Array<SortEntry> entries;
+	entries.resize(num_constraints);
+	for (size_t i = 0; i < num_constraints; ++i)
+	{
+		uint32 offset = ioConstraintOffsetBegin[i];
+		entries[i].mSortKey = reinterpret_cast<const ContactConstraintBase *>(mConstraints + offset)->mSortKey;
+		entries[i].mOffset = offset;
+	}
+
+	auto compare_entries = [&compare_constraints](const SortEntry &inLHS, const SortEntry &inRHS) {
+		// Most of the time the sort key will be different so we sort on that
+		if (inLHS.mSortKey != inRHS.mSortKey)
+			return inLHS.mSortKey < inRHS.mSortKey;
+
+		// Fall back to the full comparison
+		return compare_constraints(inLHS.mOffset, inRHS.mOffset);
+	};
+
+	Array<SortEntry> temp; // Only used by the radix sort, needs to outlive it because 'sorted' can point into it
+	const SortEntry *sorted = entries.data();
+	if (num_constraints <= 256)
+	{
+		QuickSort(entries.begin(), entries.end(), compare_entries);
+	}
+	else
+	{
+		// The sort key is a hash so the upper 32 bits are uniformly distributed, sort on those using a least significant digit radix sort (3 passes of 11 bits)
+		constexpr uint cBitsPerPass = 11;
+		constexpr uint cNumBuckets = 1 << cBitsPerPass;
+		constexpr uint cNumPasses = 3;
+		uint32 offsets[cNumPasses][cNumBuckets] = {};
+		for (const SortEntry &e : entries)
+		{
+			uint32 key = uint32(e.mSortKey >> 32);
+			for (uint pass = 0; pass < cNumPasses; ++pass)
+				++offsets[pass][(key >> (pass * cBitsPerPass)) & (cNumBuckets - 1)];
+		}
+
+		// Convert the histograms to start offsets
+		for (uint pass = 0; pass < cNumPasses; ++pass)
+		{
+			uint32 sum = 0;
+			for (uint32 &o : offsets[pass])
+			{
+				uint32 count = o;
+				o = sum;
+				sum += count;
+			}
+		}
+
+		// Scatter. Note that the radix sort is stable and that the number of passes is odd so the sorted result ends up in the temporary array.
+		temp.resize(num_constraints);
+		SortEntry *src = entries.data();
+		SortEntry *dst = temp.data();
+		for (uint pass = 0; pass < cNumPasses; ++pass)
+		{
+			for (const SortEntry *e = src, *e_end = src + num_constraints; e < e_end; ++e)
+				dst[offsets[pass][((e->mSortKey >> 32) >> (pass * cBitsPerPass)) & (cNumBuckets - 1)]++] = *e;
+			std::swap(src, dst);
+		}
+
+		// Entries that have the same upper 32 bits are still in arbitrary order, sort those runs using the full comparison (this is very rare)
+		sorted = src;
+		for (size_t i = 0; i < num_constraints; )
+		{
+			size_t j = i + 1;
+			while (j < num_constraints && (sorted[j].mSortKey >> 32) == (sorted[i].mSortKey >> 32))
+				++j;
+			if (j - i > 1)
+				QuickSort(src + i, src + j, compare_entries);
+			i = j;
+		}
+	}
+
+	for (size_t i = 0; i < num_constraints; ++i)
+		ioConstraintOffsetBegin[i] = sorted[i].mOffset;
 }
 
 void ContactConstraintManager::FinalizeContactCacheAndCallContactPointRemovedCallbacks(uint inExpectedNumBodyPairs, uint inExpectedNumManifolds)
